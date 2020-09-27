@@ -9,8 +9,28 @@
 ![QT Algorithm](https://github.com/FSGade/julia_course/blob/master/figures/QT_alg.png)
 
 ## Optimisations & improvements
-### Data structure: Matrices and BitSets
+### Data structure: Matrices
+The input dataset is a list of n points each with dimension m, making it possible to represent as an ![f1] matrix of floats (`Float64` in Julia), such that each column represents a point (consistent with the column-major order in Julia). Reading the file once would require that this matrix is constructed via concatenation - changing the dimension of the matrix for every new points added. 
+It seemed to be faster to read the file twice: first just counting the lines using `countlines()` in a try statement to make sure the file exists, preallocating an empty ![f1] matrix, and reading the file a second time to insert the points in the matrix.
 
+#### Distance matrix
+This matrix `datapoints` is used to create a Euclidean distance matrix by computing the distance between each column in a pairwise fashion. Since this matrix is symmetric (`dists[i, j] = dists[j, i]`), we can simplify such that we only calculate half the amount of distances. Furthermore, this method i optimised by using the code from the [JuliaStats/Distances.jl](https://github.com/JuliaStats/Distances.jl/) package, which separates the squared difference into three terms `(x - y)^2 = dot(x, x) + dot(y, y) - 2*dot(x,y)`, where the last term can be calculated very efficiently using matrix multiplication (BLAS).
+
+```julia
+mul!(r, a', a)
+sa2 = sumsq_percol(a)
+@inbounds for j = 1:n
+    for i = 1:(j - 1)
+        @inbounds r[i, j] = r[j, i]
+    end
+    r[j, j] = 0
+    sa2j = sa2[j]
+    @simd for i = (j + 1):n
+        r[i, j] = sqrt(max(sa2[i] + sa2j - 2 * r[i, j], 0))
+    end
+end
+```
+Using this approach instead of a naïve pairwise distance calculation (with `@inbounds` and `@simd`) decreases runtime 5-fold (~5 sec to ~1 sec).
 
 ### Algorithm: Retain clusters
 ![Clustering progress](https://github.com/FSGade/julia_course/blob/master/figures/clustering_progress.png)
@@ -26,3 +46,5 @@
 ---
 ##### References
 [1]: Chem-Agilent, 2005, [https://www.chem-agilent.com/cimg/qt_clustering.pdf](https://www.chem-agilent.com/cimg/qt_clustering.pdf)
+
+[f1]: http://chart.apis.google.com/chart?cht=tx&chl=m\times{n}
