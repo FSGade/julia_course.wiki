@@ -6,12 +6,18 @@
 >This method prevents dissimilar vectors from being forced under the same cluster and ensures that only good quality clusters will be formed. [1]
 
 ## Unaltered algorithm
-
+![QT Algorithm](https://github.com/FSGade/julia_course/blob/master/figures/QT_alg.png)
 
 ## Optimisations & improvements
-### Data structure: 
+### Data structure: Matrices and BitSets
 
-### Algorithm
+
+### Algorithm: Retain clusters
+![Clustering progress](https://github.com/FSGade/julia_course/blob/master/figures/clustering_progress.png)
+
+
+### Algorithm: 
+
 
 ## Runtime
 
