@@ -17,11 +17,12 @@ The input dataset is a list of n points each with dimension m, making it possibl
 It seemed to be faster to read the file twice: first just counting the lines using `countlines()` in a try statement to make sure the file exists, preallocating an empty ![f1] matrix, and reading the file a second time to insert the points in the matrix.
 
 #### Distance matrix
-This matrix `datapoints` is used to create a Euclidean distance matrix by computing the distance between each column in a pairwise fashion. Since this matrix is symmetric (`dists[i, j] = dists[j, i]`), we can simplify such that we only calculate half the amount of distances. Furthermore, this method can be optimised by using the code from the [JuliaStats/Distances.jl](https://github.com/JuliaStats/Distances.jl/) package, which separates the squared difference into three terms `(x - y)^2 = dot(x, x) + dot(y, y) - 2*dot(x,y)`, where the last term can be calculated very efficiently using matrix multiplication (BLAS).
+This matrix `datapoints` is used to create a Euclidean distance matrix by computing the distance between each column in a pairwise fashion. Since this matrix is symmetric (`dists[i, j] = dists[j, i]`), we can simplify such that we only calculate half the amount of distances. Furthermore, this method can be optimised by using the code from the [JuliaStats/Distances.jl](https://github.com/JuliaStats/Distances.jl/) package, which separates the squared difference into three terms `(x - y)^2 = dot(x, x) + dot(y, y) - 2*dot(x, y)`, where the last term can be calculated very efficiently using matrix multiplication (BLAS).
 
 ```julia
+# Part of get_dists! - filling the pre-allocated matrix r
 mul!(r, a', a)
-sa2 = sumsq_percol(a)
+sa2 = sumsq_percol(a) # Dot product of each point with itself
 @inbounds for j = 1:n
     for i = 1:(j - 1)
         @inbounds r[i, j] = r[j, i]
@@ -51,6 +52,7 @@ When creating a single candidate cluster, one normally has to consider all other
 This data structure is a vector of floats containing the maximum distance of the neighbouring points to the cluster. This is done by updating the distance cache for every added point, such that it contains the maximum distance of any point in the cluster to the candidate point - which is, in fact, the cluster diameter. Using `view`s and simple comparisons in the loop, the cache is updated and the minimum value is found efficiently.
 
 ```julia
+# Called k times for a candidate cluster of length k (in generate_candidate)
 function update_diameter_cache!(diameter_cache::Array{Float64,1},
         dists::Array{Float64,2}, seed_neighbours::Array{Int64,1},
         last_added::Int64, threshold::Float64)
@@ -77,21 +79,60 @@ Looking at the output, we can realise two important optimisations.
 2. A lot of initial points (seeds) generate the same candidate cluster. It is evident from the method, that if two (or even, in general, `n`) seeds are each others closest neighbour, the resulting clusters will be identical. If a certain set of points has already been used to generate a candidate cluster during calculation of clusters, then if this set is found again, the output has already been calculated.
 
 Respectively, the implementations to remedy these unnecessary computations are written below.
-#### Retain clusters
-This is done by using a vector of 
-using `isdisjoint()`
 
+#### Retain clusters
+This is done by using a vector of clusters (`BitSet`s) to store all the candidate clusters for each iteration. When the best cluster has been selected out of the first (and iteratively the `n`th) iteration, the data is updated using the function `update_data!`.
+
+```julia
+# Called after every 'best cluster' has been generated
+function update_data!(unclustered, neighbours, candidate_clusters, best)
+    setdiff!(unclustered, best)
+    for unclustered_point in unclustered
+        setdiff!(neighbours[unclustered_point], best)
+        if !isdisjoint(candidate_clusters[unclustered_point], best)
+            candidate_clusters[unclustered_point] = BitSet()
+        end
+    end
+end
+```
+At first, the remaining point list `unclustered` is updated (using `setdiff!`, of course, since all of these operations are done on `BitSet`s). Next, the neighbour sets are updated, such that no removed points will be used in the next iteration. Lastly, if the best cluster and any of the candidate clusters share a point (using `!isdisjoint`), it is reset and evaluated all over in the next iteration.
 
 #### Points yielding same candidate
+To solve this, a `Dict` is created to store the cluster parts and associate them with the index of the pre-calculated cluster. This is done using the `hash` of our intermediate cluster as the key and its index as the value. If this intermediate is then found later, we just look it up in the `Dict`, and it can be skipped.
 
+```julia
+# Intermediate lengths for which to save in Dict
+const SAVE_CLUSTER_VALS = (2, 3, 6, 9, 11, 23, 47, 106, 235, 551, 699)
+
+# Reset for every 'best cluster'
+calculated_dict = Dict{UInt64,Int64}()
+
+# Function to look-up in dict
+function find_cluster(candidate_cluster::BitSet, calculated_dict, seed::Int64)
+    calculated_index = hash(candidate_cluster)
+    found_seed = get(calculated_dict, calculated_index, 0)
+    if found_seed === 0
+        calculated_dict[calculated_index] = seed
+    end
+    found_seed
+end
+
+# In generate_candidate:
+if length(candidate_cluster) in SAVE_CLUSTER_VALS
+    found_seed = find_cluster(candidate_cluster, calculated_dict, seed)
+    if found_seed !== 0
+        return candidate_clusters[found_seed], candidate_diameters[found_seed]
+    end
+end
+```
+It is worth noting that the choice of `BitSet`s for our clusters is crucial in this process, since they are already sorted by definition, and therefore yield the same hash, even though the points are not added in the same order (as they would NOT be for different initial seeds).
 
 ## Runtime
-
 Using commit `07c3265`, I created the following plot of runtime over number of points (created as subsets of the same 10000 3D point list) with an interval of 100 for lower counts (<1000) and 500 for higher counts. Here, the blue curve is found via the built-in `@time` macro in Julia on the main `QT()` function and the orange curve is found with the UNIX `time` command, which includes system and compile time.
 
 ![Runtime](https://github.com/FSGade/julia_course/blob/master/figures/runtime.png)
 
-For the newest commit, runtime has improved to about 10 seconds using `@time` and ~12 using UNIX `time`.
+For the newest commit (`06ee4cc`), runtime has improved to about 10 seconds using `@time` and ~12 using UNIX `time`.
 
 
 Comparing this to the algorithm implemented in Python, the difference is otherworldly, as I probably won't even have to demonstrate. Julia really is the perfect compromise between compiled and interpreted languages, and I will definitely be using it in the future!
