@@ -5,9 +5,10 @@
 >QT (Quality Threshold) Clustering is an algorithm that groups multi-dimensional vectors into high quality clusters. Quality is ensured by finding large cluster whose diameter does not exceed a given user-defined diameter threshold.
 >This method prevents dissimilar vectors from being forced under the same cluster and ensures that only good quality clusters will be formed. [1]
 
-QT Clustering.
+From this description, QT clustering may sound like the optimal method for clustering under pretty much any circumstance, but it has one crucial bottleneck: performance. 
+Therefore it is crucial for any good implementation of the algorithm to implement as many optimisations as possible, to both reduce the time complexity of the algorithm, but also - to a high degree - the constants associated with it.
 
-## Unaltered algorithm
+## Unaltered algorithm [2]
 ![QT Algorithm](https://github.com/FSGade/julia_course/blob/master/figures/QT_alg.png)
 
 ## Optimisations & improvements
@@ -32,24 +33,56 @@ sa2 = sumsq_percol(a)
     end
 end
 ```
-Using this approach instead of a naïve pairwise distance calculation (with `@inbounds` and `@simd`) decreases runtime 5-fold (~5 sec to ~1 sec).
+Using this approach instead of a naïve pairwise distance calculation (with `@inbounds` and `@simd`) decreases runtime 5-fold (~5 sec to ~1 sec). It should be noted, that this method does consistently yield the same result, but not the exact same values as the naïve method, because of floating point errors. In regards to this, I have confirmed that the difference between the two methods for all calculations in my dataset does not exceed `1e-10` for any distance in my data sets, and yields the same output.
 
 #### BitSets and neighbours
 Naïvely, to represent the clusters consisting of these points, we could use a list of integers, where each integer represents the index of the column containing the point k in `datapoints[:, k]` ![f2].
 Instead of using lists of integers, it is much more efficient to use Julia's type `BitSet`, which is a sorted set of `Int`s implemented as a bit string, making it perfect for our use-case, since the cluster indices are dense. Using `BitSet`s comes with further advantages:
-1. It makes it possible for us to efficiently check if the candidate cluster of any point k contains any elements from our best cluster in each iteration, such that we can avoid recalculating the candidates that do not overlap with the points we remove (using `isdisjoint()`). 
+1. It makes it possible for us to efficiently check if the candidate cluster of any point k contains any elements from our best cluster in each iteration, such that we can avoid recalculating the candidates that do not overlap with the points we remove (as explained later). 
 2. Setting up a list of neighbours (points for which the distance to the point is less than the threshold) for each point as `BitSet`s, removing the points in the best cluster from all 'lists' of neighbouring points is also very efficient.
 3. The `BitSet` is already sorted, making printing a pretty, sorted output computationally efficient!
 
 
-### Algorithm: Diameter cache
-When creating a single candidate cluster, one normally has to consider all other points in the dataset as the closest point. Introducing, firstly, an array of neighbours (`Array{BitSet, 1}`) constrains the number of points we have to consider for the candidate cluster. 
+Other data structures might be considered to optimise the code further, such as static arrays - [JuliaArrays/StaticArrays.jl](https://github.com/JuliaArrays/StaticArrays.jl), `SymmetricMatrix` from LinearAlgebra - or maybe `IntSet` [JuliaCollections/DataStructures.jl](https://github.com/JuliaCollections/DataStructures.jl) instead of `BitSet`. Also, one might limit the number of allocations by preallocating more data structures to speed up the code.
 
-### Algorithm: Retain clusters
+### Algorithm: Diameter cache
+When creating a single candidate cluster, one normally has to consider all other points in the dataset as the closest point. Introducing, firstly, an array of neighbours (`Array{BitSet, 1}`) constrains the number of points we have to consider for the candidate cluster. But looking at the original algorithm, we then need to add the point which expands the cluster diameter the least. Instead of calculating the cluster diameter for each new included point, one can create a 'diameter cache'.
+
+This data structure is a vector of floats containing the maximum distance of the neighbouring points to the cluster. This is done by updating the distance cache for every added point, such that it contains the maximum distance of any point in the cluster to the candidate point - which is, in fact, the cluster diameter. Using `view`s and simple comparisons in the loop, the cache is updated and the minimum value is found efficiently.
+
+```julia
+function update_diameter_cache!(diameter_cache::Array{Float64,1},
+        dists::Array{Float64,2}, seed_neighbours::Array{Int64,1},
+        last_added::Int64, threshold::Float64)
+    min_index = 1
+    min_dist = threshold + 1
+    @inbounds for (i, (cached_dist, new_dist)) in enumerate(zip(diameter_cache,
+            view(dists, seed_neighbours, last_added)))
+        @inbounds diameter_cache[i] = cached_dist > new_dist ? cached_dist : new_dist
+        @inbounds (diameter_cache[i] < min_dist) &&
+            ((min_index, min_dist) = (i, diameter_cache[i]))
+    end
+    min_index
+end
+```
+Note that we use the Julia idiom `update_diameter_cache!` to indicate that the function mutates the first input.
+
+### Algorithm: Redundant cluster computation
+Looking visually at the algorithm in action can tell us a lot about the potential optimisations. As such, I have created a picture of the algorithm in action in 2D on 100 points (note: this was done in my Python version of the project). Here, the inner circle indicates the diameter of the candidate cluster and the outer circle indicates the maximum diameter (threshold).
+
 ![Clustering progress](https://github.com/FSGade/julia_course/blob/master/figures/clustering_progress.png)
 
+Looking at the output, we can realise two important optimisations.
+1. When the best candidate cluster is chosen and removed from the data set, the other candidate clusters with no overlap of the best cluster do not have to be recalculated, and can be saved.
+2. A lot of initial points (seeds) generate the same candidate cluster. It is evident from the method, that if two (or even, in general, `n`) seeds are each others closest neighbour, the resulting clusters will be identical. If a certain set of points has already been used to generate a candidate cluster during calculation of clusters, then if this set is found again, the output has already been calculated.
 
-### Algorithm: Points yielding same candidate
+Respectively, the implementations to remedy these unnecessary computations are written below.
+#### Retain clusters
+This is done by using a vector of 
+using `isdisjoint()`
+
+
+#### Points yielding same candidate
 
 
 ## Runtime
@@ -57,10 +90,18 @@ When creating a single candidate cluster, one normally has to consider all other
 Using commit `07c3265`, I created the following plot of runtime over number of points (created as subsets of the same 10000 3D point list) with an interval of 100 for lower counts (<1000) and 500 for higher counts. Here, the blue curve is found via the built-in `@time` macro in Julia on the main `QT()` function and the orange curve is found with the UNIX `time` command, which includes system and compile time.
 
 ![Runtime](https://github.com/FSGade/julia_course/blob/master/figures/runtime.png)
-For the newest commit, runtime
----
+
+For the newest commit, runtime has improved to about 10 seconds using `@time` and ~12 using UNIX `time`.
+
+
+Comparing this to the algorithm implemented in Python, the difference is otherworldly, as I probably won't even have to demonstrate. Julia really is the perfect compromise between compiled and interpreted languages, and I will definitely be using it in the future!
+
+--- 
 ##### References
 [1]: Chem-Agilent, 2005, [https://www.chem-agilent.com/cimg/qt_clustering.pdf](https://www.chem-agilent.com/cimg/qt_clustering.pdf)
+
+[2]: Heyer, L. J. (1999). Exploring Expression Data: Identification and Analysis of Coexpressed Genes. Genome Research, 9(11), 1106–1115. https://doi.org/10.1101/gr.9.11.1106 
+
 
 [f1]: http://chart.apis.google.com/chart?cht=tx&chl=m\times{n}
 [f2]: http://chart.apis.google.com/chart?cht=tx&chl=_{(1\leq{k}\leq{n})}
